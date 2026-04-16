@@ -1,0 +1,518 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Leak Detection Dashboard</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Exo+2:wght@300;600;800&display=swap" rel="stylesheet" />
+<style>
+  /* ── Reset & base ───────────────────────────────────────── */
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --bg:          #080e14;
+    --panel:       #0d1820;
+    --border:      #1a3048;
+    --accent:      #00c8ff;
+    --accent-dim:  #0a4a5e;
+    --ok:          #00e87a;
+    --warn:        #ff2d55;
+    --warn-glow:   rgba(255,45,85,.35);
+    --text:        #c8dae8;
+    --text-dim:    #4a6a80;
+    --mono:        'Share Tech Mono', monospace;
+    --body-font:   'Exo 2', sans-serif;
+  }
+
+  html, body {
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--body-font);
+    overflow-x: hidden;
+  }
+
+  /* ── Grid layout ────────────────────────────────────────── */
+  body {
+    display: grid;
+    grid-template-rows: auto 1fr auto;
+    min-height: 100vh;
+  }
+
+  /* ── Scanline overlay ───────────────────────────────────── */
+  body::after {
+    content: '';
+    position: fixed; inset: 0;
+    pointer-events: none;
+    background: repeating-linear-gradient(
+      to bottom,
+      transparent 0px,
+      transparent 3px,
+      rgba(0,0,0,.08) 3px,
+      rgba(0,0,0,.08) 4px
+    );
+    z-index: 999;
+  }
+
+  /* ── Header ─────────────────────────────────────────────── */
+  header {
+    border-bottom: 1px solid var(--border);
+    padding: 1.4rem 2rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: linear-gradient(90deg, #0d1820 0%, #091218 100%);
+  }
+
+  .logo {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+  }
+
+  .logo-icon {
+    width: 36px; height: 36px;
+    border: 2px solid var(--accent);
+    border-radius: 8px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 18px;
+    box-shadow: 0 0 12px var(--accent);
+    animation: pulse-icon 3s ease-in-out infinite;
+  }
+
+  @keyframes pulse-icon {
+    0%,100% { box-shadow: 0 0 8px var(--accent); }
+    50%      { box-shadow: 0 0 20px var(--accent), 0 0 40px rgba(0,200,255,.2); }
+  }
+
+  h1 {
+    font-size: 1.2rem;
+    font-weight: 800;
+    letter-spacing: .12em;
+    text-transform: uppercase;
+    color: #fff;
+  }
+  h1 span { color: var(--accent); }
+
+  .conn-badge {
+    font-family: var(--mono);
+    font-size: .72rem;
+    padding: .3rem .8rem;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    background: var(--panel);
+    display: flex; align-items: center; gap: .5rem;
+    transition: all .3s;
+  }
+  .conn-badge .dot {
+    width: 8px; height: 8px;
+    border-radius: 50%;
+    background: var(--text-dim);
+    transition: background .3s;
+  }
+  .conn-badge.live .dot { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+  .conn-badge.live { border-color: var(--ok); color: var(--ok); }
+  .conn-badge.error .dot { background: var(--warn); }
+  .conn-badge.error { border-color: var(--warn); color: var(--warn); }
+
+  /* ── Leak alert banner ──────────────────────────────────── */
+  #leak-banner {
+    display: none;
+    background: var(--warn);
+    color: #fff;
+    text-align: center;
+    padding: .7rem;
+    font-weight: 800;
+    font-size: 1.05rem;
+    letter-spacing: .18em;
+    text-transform: uppercase;
+    animation: flash-banner 1s step-start infinite;
+    position: relative;
+    overflow: hidden;
+  }
+  #leak-banner::before {
+    content: '⚠ ';
+  }
+  #leak-banner.active { display: block; }
+
+  @keyframes flash-banner {
+    0%,100% { background: var(--warn);  }
+    50%      { background: #c4002a; }
+  }
+
+  /* ── Main content ───────────────────────────────────────── */
+  main {
+    padding: 2rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+    max-width: 1100px;
+    margin: 0 auto;
+    width: 100%;
+  }
+
+  /* ── Metric cards grid ──────────────────────────────────── */
+  .cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 1rem;
+  }
+
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 1.4rem 1.6rem;
+    position: relative;
+    overflow: hidden;
+    transition: border-color .3s, box-shadow .3s;
+  }
+  .card::before {
+    content: '';
+    position: absolute;
+    top: 0; left: 0; right: 0;
+    height: 2px;
+    background: var(--accent);
+    box-shadow: 0 0 10px var(--accent);
+  }
+
+  .card.leak-card::before { background: var(--warn); box-shadow: 0 0 16px var(--warn); }
+  .card.leak-card { border-color: var(--warn); box-shadow: 0 0 30px var(--warn-glow); }
+
+  .card-label {
+    font-size: .68rem;
+    font-weight: 600;
+    letter-spacing: .16em;
+    text-transform: uppercase;
+    color: var(--text-dim);
+    margin-bottom: .8rem;
+  }
+
+  .card-value {
+    font-family: var(--mono);
+    font-size: 2.4rem;
+    color: #fff;
+    line-height: 1;
+    transition: color .3s;
+  }
+  .card-value.ok   { color: var(--ok); }
+  .card-value.warn { color: var(--warn); text-shadow: 0 0 20px var(--warn); }
+
+  .card-unit {
+    font-size: .75rem;
+    color: var(--text-dim);
+    margin-top: .4rem;
+    font-family: var(--mono);
+  }
+
+  /* ── Water level bar ────────────────────────────────────── */
+  .level-bar-wrap {
+    margin-top: .8rem;
+    background: var(--accent-dim);
+    border-radius: 4px;
+    height: 6px;
+    overflow: hidden;
+  }
+  .level-bar {
+    height: 100%;
+    background: linear-gradient(90deg, var(--accent), var(--ok));
+    border-radius: 4px;
+    width: 0%;
+    transition: width .6s ease, background .3s;
+  }
+  .level-bar.high { background: linear-gradient(90deg, var(--warn), #ff7f00); }
+
+  /* ── Diff indicator ─────────────────────────────────────── */
+  .diff-row {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    margin-top: .6rem;
+    font-family: var(--mono);
+    font-size: .8rem;
+  }
+  .diff-label { color: var(--text-dim); }
+  .diff-value { color: var(--accent); }
+  .diff-value.warn { color: var(--warn); }
+
+  /* ── History chart ──────────────────────────────────────── */
+  .chart-section {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 1.4rem 1.6rem;
+    position: relative;
+  }
+
+  .chart-section::before {
+    content: '';
+    position: absolute;
+    top: 0; left: 0; right: 0; height: 2px;
+    background: linear-gradient(90deg, var(--accent), var(--ok));
+  }
+
+  .chart-title {
+    font-size: .7rem;
+    font-weight: 600;
+    letter-spacing: .16em;
+    text-transform: uppercase;
+    color: var(--text-dim);
+    margin-bottom: 1rem;
+  }
+
+  canvas {
+    width: 100% !important;
+    height: 160px !important;
+    display: block;
+  }
+
+  /* ── Footer ─────────────────────────────────────────────── */
+  footer {
+    border-top: 1px solid var(--border);
+    padding: .8rem 2rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-family: var(--mono);
+    font-size: .68rem;
+    color: var(--text-dim);
+  }
+  #last-update { color: var(--accent); }
+
+  /* ── Responsive ─────────────────────────────────────────── */
+  @media (max-width: 540px) {
+    header { flex-wrap: wrap; gap: .6rem; }
+    main { padding: 1rem; }
+    .card-value { font-size: 1.9rem; }
+  }
+</style>
+</head>
+<body>
+
+<!-- Header -->
+<header>
+  <div class="logo">
+    <div class="logo-icon">💧</div>
+    <h1>Leak<span>Guard</span> Dashboard</h1>
+  </div>
+  <div class="conn-badge" id="conn-badge">
+    <span class="dot"></span>
+    <span id="conn-label">CONNECTING…</span>
+  </div>
+</header>
+
+<!-- Leak alert banner -->
+<div id="leak-banner">LEAK DETECTED — VALVES CLOSED</div>
+
+<!-- Main -->
+<main>
+  <div class="cards">
+
+    <!-- Flow Sensor 1 -->
+    <div class="card" id="card-f1">
+      <div class="card-label">Flow Sensor 1 · D5</div>
+      <div class="card-value" id="val-f1">—</div>
+      <div class="card-unit">pulses / 2 s</div>
+    </div>
+
+    <!-- Flow Sensor 2 -->
+    <div class="card" id="card-f2">
+      <div class="card-label">Flow Sensor 2 · D6</div>
+      <div class="card-value" id="val-f2">—</div>
+      <div class="card-unit">pulses / 2 s</div>
+      <div class="diff-row">
+        <span class="diff-label">|Δ|</span>
+        <span class="diff-value" id="val-diff">—</span>
+        <span class="diff-label">&nbsp;threshold: 10</span>
+      </div>
+    </div>
+
+    <!-- Water Level -->
+    <div class="card" id="card-lvl">
+      <div class="card-label">Water Level · A0</div>
+      <div class="card-value" id="val-lvl">—</div>
+      <div class="card-unit">ADC 0–1023</div>
+      <div class="level-bar-wrap">
+        <div class="level-bar" id="level-bar"></div>
+      </div>
+    </div>
+
+    <!-- Leak Status -->
+    <div class="card" id="card-leak">
+      <div class="card-label">Leak Status</div>
+      <div class="card-value" id="val-leak">—</div>
+      <div class="card-unit" id="leak-sub">Waiting for data…</div>
+    </div>
+
+  </div>
+
+  <!-- Mini sparkline chart -->
+  <div class="chart-section">
+    <div class="chart-title">Flow history — last 60 readings (2 min)</div>
+    <canvas id="chart"></canvas>
+  </div>
+</main>
+
+<footer>
+  <span>NodeMCU ESP8266 · HTTP · Local network</span>
+  <span>Last update: <span id="last-update">—</span></span>
+</footer>
+
+<script>
+  /* ── Canvas chart ─────────────────────────────────────── */
+  const canvas = document.getElementById("chart");
+  const ctx    = canvas.getContext("2d");
+  const maxPts = 60;
+  let f1History = [], f2History = [];
+
+  function resizeCanvas() {
+    canvas.width  = canvas.parentElement.clientWidth - 48;
+    canvas.height = 160;
+  }
+  resizeCanvas();
+  window.addEventListener("resize", () => { resizeCanvas(); drawChart(); });
+
+  function drawChart() {
+    const W = canvas.width, H = canvas.height;
+    const pts = Math.max(f1History.length, f2History.length, 1);
+    const allVals = [...f1History, ...f2History, 1];
+    const maxVal  = Math.max(...allVals);
+
+    ctx.clearRect(0, 0, W, H);
+
+    // Grid lines
+    ctx.strokeStyle = "rgba(26,48,72,.6)";
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= 4; i++) {
+      const y = (H / 4) * i;
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+    }
+
+    function drawLine(data, color, fill) {
+      if (data.length < 2) return;
+      const step = W / (maxPts - 1);
+      const offset = (maxPts - data.length) * step;
+
+      ctx.beginPath();
+      data.forEach((v, i) => {
+        const x = offset + i * step;
+        const y = H - (v / maxVal) * (H - 10) - 5;
+        i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+      });
+
+      if (fill) {
+        ctx.lineTo(offset + (data.length - 1) * step, H);
+        ctx.lineTo(offset, H);
+        ctx.closePath();
+        ctx.fillStyle = fill;
+        ctx.fill();
+        ctx.beginPath();
+        data.forEach((v, i) => {
+          const x = offset + i * step;
+          const y = H - (v / maxVal) * (H - 10) - 5;
+          i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+        });
+      }
+
+      ctx.strokeStyle = color;
+      ctx.lineWidth   = 2;
+      ctx.lineJoin    = "round";
+      ctx.stroke();
+    }
+
+    drawLine(f1History, "#00c8ff", "rgba(0,200,255,.08)");
+    drawLine(f2History, "#00e87a", "rgba(0,232,122,.06)");
+
+    // Legend
+    ctx.font = "11px 'Share Tech Mono'";
+    ctx.fillStyle = "#00c8ff"; ctx.fillRect(8, 8, 14, 3);
+    ctx.fillStyle = "#c8dae8"; ctx.fillText("Flow 1", 28, 18);
+    ctx.fillStyle = "#00e87a"; ctx.fillRect(88, 8, 14, 3);
+    ctx.fillStyle = "#c8dae8"; ctx.fillText("Flow 2", 108, 18);
+  }
+
+  /* ── Fetch & update ────────────────────────────────────── */
+  const badge   = document.getElementById("conn-badge");
+  const connLbl = document.getElementById("conn-label");
+
+  function setConn(state) {
+    badge.className = "conn-badge " + state;
+    connLbl.textContent = state === "live" ? "LIVE" : "ERROR";
+  }
+
+  async function fetchData() {
+    try {
+      const res  = await fetch("/data");
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const json = await res.json();
+      setConn("live");
+      updateUI(json.latest, json.history || []);
+    } catch (e) {
+      setConn("error");
+      console.warn("Fetch error:", e);
+    }
+  }
+
+  function updateUI(d, hist) {
+    if (!d || d.updatedAt === null) return;
+
+    const f1   = d.flow1;
+    const f2   = d.flow2;
+    const lvl  = d.level;
+    const leak = d.leak;
+    const diff = Math.abs(f1 - f2);
+
+    // Flow 1
+    document.getElementById("val-f1").textContent = f1;
+
+    // Flow 2 + diff
+    document.getElementById("val-f2").textContent = f2;
+    const diffEl = document.getElementById("val-diff");
+    diffEl.textContent = diff;
+    diffEl.className   = "diff-value" + (diff > 10 ? " warn" : "");
+
+    // Water level bar
+    document.getElementById("val-lvl").textContent = lvl;
+    const pct = Math.round((lvl / 1023) * 100);
+    const bar = document.getElementById("level-bar");
+    bar.style.width = pct + "%";
+    bar.className   = "level-bar" + (pct > 75 ? " high" : "");
+
+    // Leak status
+    const leakCard = document.getElementById("card-leak");
+    const leakVal  = document.getElementById("val-leak");
+    const leakSub  = document.getElementById("leak-sub");
+    const banner   = document.getElementById("leak-banner");
+
+    if (leak) {
+      leakVal.textContent = "LEAK!";
+      leakVal.className   = "card-value warn";
+      leakSub.textContent = "Valves CLOSED · Alarm ON";
+      leakCard.classList.add("leak-card");
+      banner.classList.add("active");
+    } else {
+      leakVal.textContent = "NORMAL";
+      leakVal.className   = "card-value ok";
+      leakSub.textContent = "All systems nominal";
+      leakCard.classList.remove("leak-card");
+      banner.classList.remove("active");
+    }
+
+    // History chart
+    f1History = hist.map(h => h.flow1);
+    f2History = hist.map(h => h.flow2);
+    drawChart();
+
+    // Timestamp
+    const t = new Date(d.updatedAt);
+    document.getElementById("last-update").textContent =
+      t.toLocaleTimeString();
+  }
+
+  // Poll every 2 seconds
+  fetchData();
+  setInterval(fetchData, 2000);
+</script>
+</body>
+</html>
